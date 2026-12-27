@@ -93,6 +93,7 @@ void qbt_get_stats(const struct qbt *, struct qbt_stats *);
 void qbt_set_wifi_coex(struct qbt *, bool active);
 bool qbt_coex_clamp_le_scan_cmd(uint8_t *cmd, size_t len, bool coex_active);
 /* Opt-in board registration for BLE stylus ADV discoverability fixup.
+ * Register after every successful qbt_boot(), before enabling the service.
  * Default OFF: pass a static profile table (profiles, count) and an optional
  * dock-MAC callback (fn, ctx) to enable; pass NULL/0 to disable. */
 typedef int (*qbt_stylus_adv_target_fn)(void *ctx, uint8_t mac_le[6], uint32_t *profile_idx);

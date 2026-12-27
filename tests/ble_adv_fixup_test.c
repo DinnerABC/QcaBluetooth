@@ -18,8 +18,8 @@ static int g_checks = 0;
     }                                                                             \
   } while (0)
 
-static const uint8_t kPenMacLe[6] = { 0xb1, 0x40, 0xb9, 0xee, 0x61, 0x70 };
-static const uint8_t kRadioMacLe[6] = { 0xb1, 0x70, 0xb9, 0xee, 0x61, 0x70 };
+static const uint8_t kPenMacLe[6] = { 0x01, 0x40, 0x03, 0x04, 0x05, 0x02 };
+static const uint8_t kRadioMacLe[6] = { 0x01, 0x70, 0x03, 0x04, 0x05, 0x02 };
 static const uint8_t kOtherMacLe[6] = { 0x11, 0x22, 0x33, 0x44, 0x55, 0x66 };
 
 static const qbt_stylus_adv_profile kTestProfiles[1] = {
@@ -142,7 +142,7 @@ static void test_scan_rsp_learning_and_truncation(void) {
           .service_uuid16 = 0x1812u,
           .flags = 0x06u,
           .addr_type = 0x00u,
-          .match_oui = { 0x70, 0x61, 0xee },
+          .match_oui = { 0x02, 0x05, 0x04 },
           .match_name = "MI_PEN_V3",
       },
   };
@@ -193,6 +193,11 @@ static void test_scan_rsp_learning_and_truncation(void) {
   CHECK(qbt_ble_adv_fixup_event(adv, 14u, out, sizeof(out),
                                 kTestProfiles, 1, &no_dock, &pen_cache, &out_len));
   CHECK(out[12] == 29u && out[13] == 0x02 && out[14] == 0x01 && out[15] == 0x06);
+
+  /* A random address must not reuse a public-address cache entry. */
+  adv[5] = 1u;
+  CHECK(!qbt_ble_adv_fixup_event(adv, 14u, out, sizeof(out),
+                                 kTestProfiles, 1, &no_dock, &pen_cache, &out_len));
 
   /* Malformed truncated event fails safely. */
   CHECK(!qbt_ble_adv_fixup_event(in, 8u, out, sizeof(out),

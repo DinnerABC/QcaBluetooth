@@ -52,6 +52,7 @@ typedef struct {
 
 typedef struct {
     bool valid;
+    uint8_t addr_type;
     uint8_t mac_le[6];
     uint32_t profile_idx;
 } qbt_stylus_adv_cache_entry;
@@ -105,18 +106,20 @@ static inline bool qbt_adv_data_has_name_prefix(const uint8_t *ad, unsigned ad_l
     return false;
 }
 
-static inline void qbt_adv_cache_learn(qbt_stylus_adv_cache *cache,
+static inline void qbt_adv_cache_learn(qbt_stylus_adv_cache *cache, uint8_t addr_type,
                                        const uint8_t addr_le[6],
                                        uint32_t profile_idx) {
     if (!cache) return;
     for (unsigned i = 0; i < QBT_STYLUS_CACHE_SLOTS; ++i) {
-        if (cache->entries[i].valid && qbt_adv_eq(cache->entries[i].mac_le, addr_le, 6u)) {
+        if (cache->entries[i].valid && cache->entries[i].addr_type == addr_type &&
+            qbt_adv_eq(cache->entries[i].mac_le, addr_le, 6u)) {
             cache->entries[i].profile_idx = profile_idx;
             return;
         }
     }
     const unsigned slot = cache->next_slot % QBT_STYLUS_CACHE_SLOTS;
     cache->entries[slot].valid = true;
+    cache->entries[slot].addr_type = addr_type;
     qbt_adv_copy(cache->entries[slot].mac_le, addr_le, 6u);
     cache->entries[slot].profile_idx = profile_idx;
     cache->next_slot = (slot + 1u) % QBT_STYLUS_CACHE_SLOTS;
@@ -148,14 +151,14 @@ static inline const qbt_stylus_adv_profile *qbt_adv_match_profile(
         if (p->addr_type != QBT_STYLUS_ADDR_TYPE_ANY && p->addr_type != addr_type) continue;
         if (has_oui && !qbt_adv_oui_matches_le(addr_le, p->match_oui)) continue;
         if (has_name && !qbt_adv_data_has_name_prefix(ad, ad_len, p->match_name)) continue;
-        qbt_adv_cache_learn(cache, addr_le, i);
+        if (addr_type != 0xffu) qbt_adv_cache_learn(cache, addr_type, addr_le, i);
         return p;
     }
 
     /* 3. Learned MAC cache (populated when SCAN_RSP or an earlier ADV_IND matched step 2). */
     if (cache) {
         for (unsigned i = 0; i < QBT_STYLUS_CACHE_SLOTS; ++i) {
-            if (!cache->entries[i].valid) continue;
+            if (!cache->entries[i].valid || cache->entries[i].addr_type != addr_type) continue;
             if (cache->entries[i].profile_idx >= profile_count) continue;
             if (!qbt_adv_eq(cache->entries[i].mac_le, addr_le, 6u)) continue;
             const qbt_stylus_adv_profile *p = &profiles[cache->entries[i].profile_idx];
