@@ -300,11 +300,108 @@ static void test_qbt_default_off_and_opt_in(void) {
   qbt_destroy(q);
 }
 
+static void test_stylus_low_latency_param_accept(void) {
+  struct MockCtx ctx;
+  memset(&ctx, 0, sizeof(ctx));
+  ctx.pen_known = true;
+
+  struct qbt_platform plat = {
+      .context = &ctx,
+      .allocate = m_alloc, .release = m_free, .now_ns = m_now,
+      .uart_write = m_uart_write, .uart_drained = m_uart_drained,
+      .uart_speed = m_uart_speed, .uart_flow = m_uart_flow,
+      .clock = m_clock, .pump = m_pump, .wait_until = m_wait,
+      .receive = m_receive, .firmware_get = m_fw_get, .firmware_put = m_fw_put,
+  };
+  struct qbt *q = qbt_create(&plat);
+  CHECK(q != NULL);
+  q->info.state = 2;
+  qbt_set_service(q, true);
+  qbt_set_stylus_adv_config(q, kTestProfiles, 1u, mock_stylus_target, &ctx);
+
+  /* 1. Pen connects via LE Enhanced Connection Complete (0x3E/0x0A), handle 0x0004. */
+  uint8_t conn[34];
+  memset(conn, 0, sizeof(conn));
+  conn[0] = 0x04; conn[1] = 0x3e; conn[2] = 31u;
+  conn[3] = 0x0a; /* subevent */
+  conn[4] = 0x00; /* status */
+  conn[5] = 0x04; conn[6] = 0x00; /* handle 0x0004 */
+  conn[7] = 0x00; /* role Central */
+  conn[8] = 0x00; /* Public addr */
+  memcpy(conn + 9, kPenMacLe, 6);
+  CHECK(qbt_receive(q, conn, sizeof(conn)) == sizeof(conn));
+
+  /* 2. Non-pen device connects on handle 0x0005. */
+  conn[5] = 0x05;
+  memcpy(conn + 9, kOtherMacLe, 6);
+  CHECK(qbt_receive(q, conn, sizeof(conn)) == sizeof(conn));
+
+  /* 3. Pen sends LE Remote Connection Parameter Request (0x3E/0x06):
+   *    min=6 (7.5ms), max=8 (10ms), lat=5, timeout=500 (5s). */
+  uint8_t req[14] = {
+      0x04, 0x3e, 11u, 0x06,
+      0x04, 0x00, /* handle 0x0004 */
+      0x06, 0x00, /* min=6 */
+      0x08, 0x00, /* max=8 */
+      0x05, 0x00, /* lat=5 */
+      0xf4, 0x01, /* timeout=500 */
+  };
+  CHECK(qbt_receive(q, req, sizeof(req)) == sizeof(req));
+
+  /* 4. Host bluetoothd sends Negative Reply (0x2021) for handle 0x0004 -> rewritten to 0x2020. */
+  const uint8_t neg_pen[7] = { 0x01, 0x21, 0x20, 0x03, 0x04, 0x00, 0x3b };
+  CHECK(qbt_transmit(q, neg_pen, sizeof(neg_pen)) == 0);
+  CHECK(q->tx_length == 18u);
+  CHECK(q->tx[0] == 0x01 && q->tx[1] == 0x20 && q->tx[2] == 0x20 && q->tx[3] == 0x0e);
+  CHECK(q->tx[4] == 0x04 && q->tx[5] == 0x00);
+  CHECK(q->tx[6] == 0x06 && q->tx[7] == 0x00 && q->tx[8] == 0x08 && q->tx[9] == 0x00);
+  CHECK(q->tx[10] == 0x05 && q->tx[11] == 0x00 && q->tx[12] == 0xf4 && q->tx[13] == 0x01);
+  CHECK(q->tx[14] == 0x00 && q->tx[15] == 0x00 && q->tx[16] == 0x04 && q->tx[17] == 0x00);
+
+  struct qbt_stats st;
+  qbt_get_stats(q, &st);
+  CHECK(st.stylus_param_accepts == 1u);
+
+  /* 5. Controller replies Command Complete for 0x2020 -> host sees opcode 0x2021. */
+  ctx.rx_len = 0;
+  const uint8_t cc[9] = { 0x04, 0x0e, 0x06, 0x01, 0x20, 0x20, 0x00, 0x04, 0x00 };
+  CHECK(qbt_receive(q, cc, sizeof(cc)) == sizeof(cc));
+  CHECK(ctx.rx_len == sizeof(cc));
+  CHECK(ctx.rx_buf[4] == 0x21u && ctx.rx_buf[5] == 0x20u && ctx.rx_buf[6] == 0x00u);
+
+  /* 6. Non-pen handle 0x0005 Negative Reply passes through untouched. */
+  q->tx_head = q->tx_length = 0;
+  const uint8_t neg_other[7] = { 0x01, 0x21, 0x20, 0x03, 0x05, 0x00, 0x3b };
+  CHECK(qbt_transmit(q, neg_other, sizeof(neg_other)) == 0);
+  CHECK(q->tx_length == sizeof(neg_other) && memcmp(q->tx, neg_other, sizeof(neg_other)) == 0);
+
+  /* 7. Slow interval request (max=80 = 100ms) is NOT rewritten. */
+  uint8_t slow_req[14] = {
+      0x04, 0x3e, 11u, 0x06, 0x04, 0x00,
+      0x50, 0x00, 0x50, 0x00, 0x00, 0x00, 0xf4, 0x01,
+  };
+  CHECK(qbt_receive(q, slow_req, sizeof(slow_req)) == sizeof(slow_req));
+  q->tx_head = q->tx_length = 0;
+  CHECK(qbt_transmit(q, neg_pen, sizeof(neg_pen)) == 0);
+  CHECK(q->tx_length == sizeof(neg_pen) && memcmp(q->tx, neg_pen, sizeof(neg_pen)) == 0);
+
+  /* 8. Disconnection Complete (0x05) clears handle 0x0004. */
+  const uint8_t disc[7] = { 0x04, 0x05, 0x04, 0x00, 0x04, 0x00, 0x13 };
+  CHECK(qbt_receive(q, disc, sizeof(disc)) == sizeof(disc));
+  CHECK(qbt_receive(q, req, sizeof(req)) == sizeof(req));
+  q->tx_head = q->tx_length = 0;
+  CHECK(qbt_transmit(q, neg_pen, sizeof(neg_pen)) == 0);
+  CHECK(q->tx_length == sizeof(neg_pen) && memcmp(q->tx, neg_pen, sizeof(neg_pen)) == 0);
+
+  qbt_destroy(q);
+}
+
 int main(void) {
   test_legacy_02_adv_ind_and_scan_rsp();
   test_extended_0d_multi_report();
   test_scan_rsp_learning_and_truncation();
   test_qbt_default_off_and_opt_in();
+  test_stylus_low_latency_param_accept();
   printf("PASS ble_adv_fixup_test (%d checks)\n", g_checks);
   return 0;
 }

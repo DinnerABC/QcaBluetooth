@@ -136,6 +136,98 @@ static size_t tx_advance(struct qbt_tx_frame *f, const uint8_t *p, size_t n,
     }
     return i;
 }
+static bool stylus_peer_matches(struct qbt *q, uint8_t addr_type, const uint8_t addr_le[6]) {
+    if (!q->stylus_adv_profiles || !q->stylus_adv_profile_count) return false;
+    if (q->stylus_adv_target) {
+        uint8_t dock_mac[6];
+        uint32_t pidx = 0;
+        if (q->stylus_adv_target(q->stylus_adv_ctx, dock_mac, &pidx) &&
+            memcmp(dock_mac, addr_le, 6u) == 0) {
+            return true;
+        }
+    }
+    const uint8_t norm_type = (uint8_t)(addr_type & 1u);
+    for (unsigned i = 0; i < QBT_STYLUS_CACHE_SLOTS; ++i) {
+        const qbt_stylus_adv_cache_entry *ce = &q->stylus_adv_cache.entries[i];
+        if (!ce->valid) continue;
+        if ((ce->addr_type & 1u) != norm_type) continue;
+        if (memcmp(ce->mac_le, addr_le, 6u) == 0) return true;
+    }
+    for (unsigned i = 0; i < q->stylus_adv_profile_count; ++i) {
+        const qbt_stylus_adv_profile *p = &q->stylus_adv_profiles[i];
+        if (p->match_oui[0] || p->match_oui[1] || p->match_oui[2]) {
+            if (p->addr_type != QBT_STYLUS_ADDR_TYPE_ANY &&
+                (p->addr_type & 1u) != norm_type) continue;
+            if (qbt_adv_oui_matches_le(addr_le, p->match_oui)) return true;
+        }
+    }
+    return false;
+}
+
+static struct qbt_stylus_conn *stylus_conn_find(struct qbt *q, uint16_t handle) {
+    for (unsigned i = 0; i < QBT_STYLUS_CONN_SLOTS; ++i) {
+        if (q->stylus_conns[i].valid && q->stylus_conns[i].handle == handle)
+            return &q->stylus_conns[i];
+    }
+    return NULL;
+}
+
+static void stylus_conn_track_event(struct qbt *q, const uint8_t *e, unsigned n) {
+    if (!q->stylus_adv_profiles || !q->stylus_adv_profile_count) return;
+    /* Disconnection Complete (0x05): clear tracked handle. */
+    if (n >= 6u && e[0] == 0x05u && e[2] == 0x00u) {
+        uint16_t handle = (uint16_t)((e[3] | ((uint16_t)e[4] << 8)) & 0x0fffu);
+        struct qbt_stylus_conn *c = stylus_conn_find(q, handle);
+        if (c) memset(c, 0, sizeof(*c));
+        return;
+    }
+    if (n < 4u || e[0] != 0x3eu) return;
+    /* LE Connection Complete (0x01) or LE Enhanced Connection Complete (0x0A). */
+    if ((e[2] == 0x01u && n >= 14u) || (e[2] == 0x0au && n >= 14u)) {
+        if (e[3] != 0x00u) return;
+        uint16_t handle = (uint16_t)((e[4] | ((uint16_t)e[5] << 8)) & 0x0fffu);
+        struct qbt_stylus_conn *c = stylus_conn_find(q, handle);
+        if (!stylus_peer_matches(q, e[7], e + 8)) {
+            if (c) memset(c, 0, sizeof(*c));
+            return;
+        }
+        if (!c) {
+            for (unsigned i = 0; i < QBT_STYLUS_CONN_SLOTS; ++i) {
+                if (!q->stylus_conns[i].valid) { c = &q->stylus_conns[i]; break; }
+            }
+            if (!c) {
+                c = &q->stylus_conns[q->stylus_conn_next % QBT_STYLUS_CONN_SLOTS];
+                q->stylus_conn_next = (q->stylus_conn_next + 1u) % QBT_STYLUS_CONN_SLOTS;
+            }
+        }
+        memset(c, 0, sizeof(*c));
+        c->valid = true;
+        c->handle = handle;
+        return;
+    }
+    /* LE Remote Connection Parameter Request (0x06): cache safe low-latency request. */
+    if (e[2] == 0x06u && n >= 13u) {
+        uint16_t handle = (uint16_t)((e[3] | ((uint16_t)e[4] << 8)) & 0x0fffu);
+        struct qbt_stylus_conn *c = stylus_conn_find(q, handle);
+        if (!c) return;
+        uint16_t ivl_min = (uint16_t)(e[5] | ((uint16_t)e[6] << 8));
+        uint16_t ivl_max = (uint16_t)(e[7] | ((uint16_t)e[8] << 8));
+        uint16_t latency = (uint16_t)(e[9] | ((uint16_t)e[10] << 8));
+        uint16_t timeout = (uint16_t)(e[11] | ((uint16_t)e[12] << 8));
+        /* Only accept bounded low-latency HID requests (7.5 ms .. 30 ms, lat <= 10). */
+        if (ivl_min >= 0x0006u && ivl_max <= 0x0018u && ivl_min <= ivl_max &&
+            latency <= 10u && timeout >= 0x000au && timeout <= 0x0c80u) {
+            c->interval_min = ivl_min;
+            c->interval_max = ivl_max;
+            c->max_latency = latency;
+            c->timeout = timeout;
+            c->has_pending_req = true;
+        } else {
+            c->has_pending_req = false;
+        }
+    }
+}
+
 static void event(struct qbt *q) {
     const uint8_t *e = q->event; unsigned n = q->event_length;
     trace_event(q, e, n);
@@ -196,6 +288,20 @@ static void event(struct qbt *q) {
             }
         }
         if (!rewrote) memcpy(q->forward + 1, e, n);
+        /* Map Command Complete / Status for our rewritten 0x2020 back to 0x2021
+         * so the host Bluetooth stack sees the reply for the command it sent. */
+        if (q->stylus_param_reply_remap && !rewrote) {
+            if (n >= 5u && e[0] == 0x0eu && e[3] == 0x20u && e[4] == 0x20u) {
+                q->forward[4] = 0x21u;
+                q->forward[5] = 0x20u;
+                q->stylus_param_reply_remap--;
+            } else if (n >= 6u && e[0] == 0x0fu && e[4] == 0x20u && e[5] == 0x20u) {
+                q->forward[5] = 0x21u;
+                q->forward[6] = 0x20u;
+                q->stylus_param_reply_remap--;
+            }
+        }
+        stylus_conn_track_event(q, e, n);
         q->forward_length = out_len + 1u;
     } else q->stats.unmatched_events++;
 }
@@ -207,6 +313,9 @@ void qbt_set_stylus_adv_config(struct qbt *q, const qbt_stylus_adv_profile *prof
     q->stylus_adv_target = fn;
     q->stylus_adv_ctx = ctx;
     memset(&q->stylus_adv_cache, 0, sizeof(q->stylus_adv_cache));
+    memset(q->stylus_conns, 0, sizeof(q->stylus_conns));
+    q->stylus_conn_next = 0;
+    q->stylus_param_reply_remap = 0;
 }
 struct qbt *qbt_create(const struct qbt_platform *p) {
     if (!p || !p->allocate || !p->release || !p->now_ns || !p->uart_write ||
@@ -342,6 +451,37 @@ static void coex_finish_cmd(struct qbt *q) {
             q->coex_saved_len = q->in_cmd_len;
             if (q->wifi_coex && qbt_coex_clamp_le_scan_cmd(q->in_cmd + 1, q->in_cmd_len - 1u, true)) {
                 q->stats.coex_clamps++;
+            }
+        } else if (op == 0x2021u && q->in_cmd_len == 7u && q->in_cmd[3] == 3u &&
+                   q->stylus_adv_profiles && q->stylus_adv_profile_count) {
+            /* HCI_LE_Remote_Connection_Parameter_Request_Negative_Reply (0x2021):
+             * If the host rejected a tracked stylus's low-latency request, rewrite
+             * it to Positive Reply (0x2020) so the pen runs at its 7.5-10 ms rate. */
+            uint16_t handle = (uint16_t)((q->in_cmd[4] | ((uint16_t)q->in_cmd[5] << 8)) & 0x0fffu);
+            struct qbt_stylus_conn *c = stylus_conn_find(q, handle);
+            if (c && c->has_pending_req && 18u <= QBT_TX_CAPACITY - q->tx_length) {
+                uint8_t reply[18];
+                reply[0] = 0x01u;
+                reply[1] = 0x20u; reply[2] = 0x20u; /* opcode 0x2020 */
+                reply[3] = 0x0eu;                   /* plen = 14 */
+                reply[4] = (uint8_t)(handle & 0xffu);
+                reply[5] = (uint8_t)(handle >> 8);
+                reply[6] = (uint8_t)(c->interval_min & 0xffu);
+                reply[7] = (uint8_t)(c->interval_min >> 8);
+                reply[8] = (uint8_t)(c->interval_max & 0xffu);
+                reply[9] = (uint8_t)(c->interval_max >> 8);
+                reply[10] = (uint8_t)(c->max_latency & 0xffu);
+                reply[11] = (uint8_t)(c->max_latency >> 8);
+                reply[12] = (uint8_t)(c->timeout & 0xffu);
+                reply[13] = (uint8_t)(c->timeout >> 8);
+                reply[14] = 0x00u; reply[15] = 0x00u; /* Min_CE_Length = 0 */
+                reply[16] = 0x04u; reply[17] = 0x00u; /* Max_CE_Length = 4 */
+                c->has_pending_req = false;
+                q->stylus_param_reply_remap++;
+                q->stats.stylus_param_accepts++;
+                tx_ring_push(q, reply, sizeof(reply));
+                q->in_cmd_len = 0;
+                return;
             }
         }
     }
@@ -535,6 +675,9 @@ void qbt_set_service(struct qbt *q, bool enabled) {
         q->coex_saved_len = 0;
         q->coex_pending_len = 0;
         q->coex_swallow_opcode = 0;
+        memset(q->stylus_conns, 0, sizeof(q->stylus_conns));
+        q->stylus_conn_next = 0;
+        q->stylus_param_reply_remap = 0;
     }
 }
 void qbt_rx_wake(struct qbt *q) {

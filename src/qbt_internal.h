@@ -21,6 +21,16 @@
 #define QBT_TX_IDLE 2000000000ULL
 enum { QBT_ASLEEP, QBT_WAKING, QBT_AWAKE };
 struct qbt_tx_frame { uint8_t type, header[4], have, need; unsigned body; };
+#define QBT_STYLUS_CONN_SLOTS 4u
+struct qbt_stylus_conn {
+    bool valid;
+    bool has_pending_req;
+    uint16_t handle;
+    uint16_t interval_min;
+    uint16_t interval_max;
+    uint16_t max_latency;
+    uint16_t timeout;
+};
 struct qbt {
     struct qbt_platform ops;
     struct qbt_info info;
@@ -38,6 +48,9 @@ struct qbt {
     qbt_stylus_adv_target_fn stylus_adv_target;
     void *stylus_adv_ctx;
     qbt_stylus_adv_cache stylus_adv_cache;
+    struct qbt_stylus_conn stylus_conns[QBT_STYLUS_CONN_SLOTS];
+    unsigned stylus_conn_next;
+    unsigned stylus_param_reply_remap;
     uint8_t trace_command[258]; unsigned trace_command_length;
     unsigned tx_head, tx_length;
     bool service, ibs, rx_awake, clock_on;
