@@ -134,7 +134,7 @@ static inline const qbt_stylus_adv_profile *qbt_adv_match_profile(
     if (!profiles || !profile_count) return NULL;
 
     /* 1. Exact MAC match from board dock / latched state (highest priority). */
-    if (target && target->has_mac && target->profile_idx < profile_count) {
+    if (addr_type != 0xffu && target && target->has_mac && target->profile_idx < profile_count) {
         const qbt_stylus_adv_profile *p = &profiles[target->profile_idx];
         if ((p->addr_type == QBT_STYLUS_ADDR_TYPE_ANY || p->addr_type == addr_type) &&
             qbt_adv_eq(addr_le, target->mac_le, 6u)) {
@@ -149,7 +149,7 @@ static inline const qbt_stylus_adv_profile *qbt_adv_match_profile(
         const bool has_oui = qbt_adv_oui_enabled(p->match_oui);
         if (!has_name && !has_oui) continue;
         if (p->addr_type != QBT_STYLUS_ADDR_TYPE_ANY && p->addr_type != addr_type) continue;
-        if (has_oui && !qbt_adv_oui_matches_le(addr_le, p->match_oui)) continue;
+        if (has_oui && (addr_type == 0xffu || !qbt_adv_oui_matches_le(addr_le, p->match_oui))) continue;
         if (has_name && !qbt_adv_data_has_name_prefix(ad, ad_len, p->match_name)) continue;
         if (addr_type != 0xffu) qbt_adv_cache_learn(cache, addr_type, addr_le, i);
         return p;
@@ -197,7 +197,8 @@ static inline unsigned qbt_adv_build_payload(const qbt_stylus_adv_profile *p,
 
     const unsigned full_name_len = qbt_adv_cstrlen(p->name);
     if (full_name_len > 0u && used + 3u <= max_len) {
-        const unsigned avail = max_len - used - 2u;
+        const unsigned remaining = max_len - used - 2u;
+        const unsigned avail = remaining < 254u ? remaining : 254u;
         const unsigned copy_len = full_name_len <= avail ? full_name_len : avail;
         const uint8_t ad_type = (copy_len == full_name_len) ? 0x09u : 0x08u;
         out[used++] = (uint8_t)(copy_len + 1u);

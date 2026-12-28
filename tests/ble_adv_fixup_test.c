@@ -300,7 +300,36 @@ static void test_qbt_default_off_and_opt_in(void) {
   qbt_destroy(q);
 }
 
+static void test_name_length_and_anonymous_addresses(void) {
+  char name[256];
+  uint8_t out[300];
+  memset(name, 'p', sizeof(name));
+  name[255] = 0;
+  qbt_stylus_adv_profile p = {.name = name, .addr_type = QBT_STYLUS_ADDR_TYPE_ANY};
+  CHECK(qbt_adv_build_payload(&p, true, out, sizeof(out)) == 256u);
+  CHECK(out[0] == 255u && out[1] == 0x08u && !memcmp(out + 2, name, 254));
+  name[254] = 0;
+  CHECK(qbt_adv_build_payload(&p, true, out, sizeof(out)) == 256u);
+  CHECK(out[0] == 255u && out[1] == 0x09u);
+
+  qbt_stylus_adv_cache cache = {0};
+  qbt_stylus_adv_target target = {.has_mac = true};
+  memcpy(target.mac_le, kPenMacLe, 6);
+  CHECK(!qbt_adv_match_profile(&p, 1, &target, &cache, 0xffu, kPenMacLe, NULL, 0));
+  CHECK(qbt_adv_match_profile(&p, 1, &target, &cache, 0, kPenMacLe, NULL, 0) == &p);
+  p.match_oui[0] = 2; p.match_oui[1] = 5; p.match_oui[2] = 4;
+  CHECK(!qbt_adv_match_profile(&p, 1, NULL, &cache, 0xffu, kPenMacLe, NULL, 0));
+  CHECK(qbt_adv_match_profile(&p, 1, NULL, &cache, 1, kPenMacLe, NULL, 0) == &p);
+  const uint8_t ad[] = {2, 0x09, 'P'};
+  p.match_name = "P";
+  CHECK(!qbt_adv_match_profile(&p, 1, NULL, &cache, 0xffu, kPenMacLe, ad, sizeof(ad)));
+  memset(p.match_oui, 0, sizeof(p.match_oui));
+  CHECK(qbt_adv_match_profile(&p, 1, NULL, &cache, 0xffu, kPenMacLe, ad, sizeof(ad)) == &p);
+  CHECK(!qbt_adv_match_profile(&p, 1, NULL, &cache, 0xffu, kPenMacLe, NULL, 0));
+}
+
 int main(void) {
+  test_name_length_and_anonymous_addresses();
   test_legacy_02_adv_ind_and_scan_rsp();
   test_extended_0d_multi_report();
   test_scan_rsp_learning_and_truncation();
