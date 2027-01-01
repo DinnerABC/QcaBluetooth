@@ -46,10 +46,14 @@ ACL, audio, pairing keys and unrelated vendor payloads are excluded.
 The callback runs on the protocol executor and must not block it.
 
 On sheng, `log-bluetooth=3` enables a bounded trace in the persistent boot log.
+It additionally retains only LE legacy and extended advertising reports
+(`0x3e/0x02` and `0x3e/0x0d`); other LE Meta events remain excluded.
 `[bluetooth hci]` rows contain sequence numbers, monotonic nanoseconds, direction,
 H4 type and hexadecimal bytes. `TX_UART` means UART acceptance; controller
 acknowledgement is a separate `RX_CONTROLLER` event. `missed` and `dropped`
-report trace losses. Read the userdata tail from Recovery after the test.
+report trace losses. Advertising data may contain device addresses or other
+identifying data; collect it only for the investigation and read the userdata
+tail from Recovery after the test.
 
 ## Checks
 

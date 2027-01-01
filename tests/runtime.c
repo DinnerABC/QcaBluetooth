@@ -267,6 +267,17 @@ static void discovery_trace(void) {
     assert(qbt_receive(f->q, notification, sizeof(notification)) == sizeof(notification));
     assert(qbt_receive(f->q, acl, sizeof(acl)) == sizeof(acl));
     assert(f->trace_rx == rx);
+    const uint8_t legacy_advertising[] = {4, 0x3e, 2, 0x02, 0};
+    assert(qbt_receive(f->q, legacy_advertising, sizeof(legacy_advertising)) == sizeof(legacy_advertising));
+    assert(f->trace_rx == ++rx && f->trace_type == 4 && f->trace_length == sizeof(legacy_advertising) - 1);
+    assert(!memcmp(f->trace_bytes, legacy_advertising + 1, sizeof(legacy_advertising) - 1));
+    const uint8_t extended_advertising[] = {4, 0x3e, 2, 0x0d, 0};
+    assert(qbt_receive(f->q, extended_advertising, sizeof(extended_advertising)) == sizeof(extended_advertising));
+    assert(f->trace_rx == ++rx && f->trace_length == sizeof(extended_advertising) - 1);
+    assert(!memcmp(f->trace_bytes, extended_advertising + 1, sizeof(extended_advertising) - 1));
+    const uint8_t connection_event[] = {4, 0x3e, 2, 0x01, 0};
+    assert(qbt_receive(f->q, connection_event, sizeof(connection_event)) == sizeof(connection_event));
+    assert(f->trace_rx == rx);
     assert(!qbt_transmit(f->q, acl, sizeof(acl))); drive(f, 100);
     assert(f->trace_tx == 1);
     f->q->ops.trace_hci = NULL;

@@ -64,6 +64,9 @@ static void trace_event(struct qbt *q, const uint8_t *p, unsigned n)
     if (n >= 6 && (p[0] == 0x0e || p[0] == 0x0f)) {
         unsigned at = p[0] == 0x0e ? 3 : 4;
         keep = trace_command(p[at] | (unsigned)p[at + 1] << 8);
+    } else if (n >= 4 && p[0] == 0x3e && p[1] == n - 2 &&
+               (p[2] == 0x02 || p[2] == 0x0d)) {
+        keep = true;
     }
     if (keep) q->ops.trace_hci(q->ops.context, false, 4, p, n);
 }
